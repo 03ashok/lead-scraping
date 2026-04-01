@@ -1,0 +1,21 @@
+# --- Security: Private Credentials ---
+# Never upload your Google Service Account keys
+service_account.json
+*.json
+
+# --- Python: Virtual Environments ---
+# This ignores the "big big library" folder (.venv)
+.venv/
+venv/
+env/
+ENV/
+
+# --- Python: Cache and Temporary Files ---
+# The **/ means it will find __pycache__ inside core, services, and utils
+**/__pycache__/
+*.py[cod]
+*$py.class
+
+# --- IDE / Editor Files ---
+.vscode/
+.idea/
