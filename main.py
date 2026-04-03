@@ -31,7 +31,7 @@ async def run():
     
     # 4. Processing Loop
     for i, lead in enumerate(leads):
-        raw_url = lead["website"] or ""
+        raw_url = lead.get("website", "") or ""
         clean_url = raw_url.replace("https://", "").replace("http://", "").replace("www.", "").strip("/")
 
         # 🛑 MASTER DEDUPLICATION CHECK
@@ -42,16 +42,34 @@ async def run():
         print(f"🔍 New Lead Found! Scraping: {lead['name']}")
         
         # 5. Deep Scraping
-        email, f_name, l_name = await scrape_website(context, lead["website"])
-        
+        try:
+            # FIX: unpack all 4 values
+            email, f_name, l_name, tech_data = await scrape_website(context, lead.get("website", ""))
+        except Exception as e:
+            print(f"❌ Failed scraping {lead['name']}: {e}")
+            email, f_name, l_name, tech_data = "N/A", "N/A", "N/A", {}
+
         if clean_url:
             history.add(clean_url)
 
         # 6. Data Row Preparation
         row = [
-            lead["name"], f_name, l_name, email, lead["website"] or "N/A",
-            lead["phone"], lead["street"], lead["city"], lead["state"], lead["zip"],
-            lead.get("rating", "N/A")
+            lead.get("name", "N/A"),
+            f_name,
+            l_name,
+            email,
+            lead.get("website", "N/A"),
+            lead.get("phone", "N/A"),
+            lead.get("street", "N/A"),
+            lead.get("city", "N/A"),
+            lead.get("state", "N/A"),
+            lead.get("zip", "N/A"),
+            lead.get("rating", "N/A"),
+            tech_data.get("cms", ""),
+            tech_data.get("ssl", ""),
+            tech_data.get("mobile_responsive", ""),
+            tech_data.get("load_speed", ""),
+            tech_data.get("broken_links", 0)
         ]
 
         # 7. Saving

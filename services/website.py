@@ -1,86 +1,116 @@
 import asyncio
-import random  # 🚨 FIXED: This was the missing piece!
+import random
+import time
+import re
 from bs4 import BeautifulSoup
+from urllib.parse import urljoin, urlparse
 from utils.helpers import extract_emails, extract_emails_from_soup, extract_name_from_soup
 
 async def scrape_website(context, url):
-    if not url or "google.com" in url:
-        return "N/A", "N/A", "N/A"
+    if not url or "google.com" in url or "N/A" in url:
+        return "N/A", "N/A", "N/A", {}
 
     page = await context.new_page()
-    # Setting a realistic User-Agent makes the bot look like a real Chrome browser
-    await page.set_extra_http_headers({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    })
+    
+    # 1. TECHNICAL AUDIT INITIALIZATION
+    tech_data = {
+        "cms": "Custom/Other",
+        "ssl": "Yes" if url.startswith("https") else "No",
+        "mobile_responsive": "No",
+        "load_speed": "0s",
+        "broken_links": 0
+    }
 
     found_emails = set()
     first, last = "Unknown", "Unknown"
 
     try:
-        # 1. Visit the Homepage first
-        await page.goto(url, timeout=20000, wait_until="domcontentloaded")
+        # 2. MEASURE LOAD SPEED & VISIT HOMEPAGE
+        start_time = time.perf_counter()
+        response = await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+        end_time = time.perf_counter()
+        
+        tech_data["load_speed"] = f"{end_time - start_time:.2f}s"
+        
+        # Check for Broken Link (Homepage itself)
+        if response and response.status >= 400:
+            tech_data["broken_links"] += 1
+
         content = await page.content()
         soup = BeautifulSoup(content, "html.parser")
         
-        # Collect any emails found on the homepage
+        # 3. CMS DETECTION
+        html_low = content.lower()
+        if "wp-content" in html_low or "wp-includes" in html_low:
+            tech_data["cms"] = "WordPress"
+        elif "shopify" in html_low:
+            tech_data["cms"] = "Shopify"
+        elif "wix.com" in html_low:
+            tech_data["cms"] = "Wix"
+        elif "squarespace" in html_low:
+            tech_data["cms"] = "Squarespace"
+
+        # 4. MOBILE RESPONSIVENESS CHECK
+        if soup.find("meta", attrs={"name": "viewport"}):
+            tech_data["mobile_responsive"] = "Yes"
+
+        # Homepage Data Extraction
         found_emails.update(extract_emails_from_soup(soup))
         found_emails.update(extract_emails(content))
-        
-        # Try to find the name on the homepage
         first, last = extract_name_from_soup(soup)
 
-        # 2. Identify "High Value" pages (About, Team, Contact)
-        # TEACHER TIP: I added 'bio' and 'management' to your list!
+        # 5. DEEP LINK DISCOVERY (Find About/Team/Contact)
         target_keywords = ["about", "team", "staff", "owner", "leadership", "contact", "meet", "bio", "management"]
         links = await page.locator('a').all()
         sub_page_urls = []
 
         for link in links:
             try:
-                link_text = (await link.inner_text()).lower()
                 href = await link.get_attribute("href")
+                if not href: continue
                 
-                if href and any(k in link_text for k in target_keywords):
-                    # Clean the URL (handle relative links like '/about')
-                    if not href.startswith("http"):
-                        href = url.rstrip('/') + '/' + href.lstrip('/')
-                    if href not in sub_page_urls:
-                        sub_page_urls.append(href)
+                # Standardize URL
+                full_url = urljoin(url, href)
+                
+                # Only stay on the same domain
+                if urlparse(url).netloc == urlparse(full_url).netloc:
+                    link_text = (await link.inner_text()).lower()
+                    if any(k in link_text or k in full_url.lower() for k in target_keywords):
+                        if full_url not in sub_page_urls and full_url != url:
+                            sub_page_urls.append(full_url)
             except:
                 continue
-            
-            if len(sub_page_urls) >= 3: # Check up to 3 sub-pages to keep it fast
-                break
+            if len(sub_page_urls) >= 4: break # Limit to 4 sub-pages for speed
 
-        # 3. Visit those sub-pages to find the "Head Person" and company emails
+        # 6. VISIT SUB-PAGES & CHECK FOR BROKEN LINKS
         for sub_url in sub_page_urls:
-            # Optimization: If we already found a name and an email, we can stop
-            if first != "Unknown" and len(found_emails) >= 2:
-                break
-
             try:
-                await page.goto(sub_url, timeout=12000, wait_until="domcontentloaded")
+                sub_res = await page.goto(sub_url, timeout=15000, wait_until="domcontentloaded")
+                
+                # Track broken links
+                if sub_res and sub_res.status >= 400:
+                    tech_data["broken_links"] += 1
+                    continue
+
                 sub_content = await page.content()
                 sub_soup = BeautifulSoup(sub_content, "html.parser")
                 
-                # Hunt for emails and names on the sub-page
                 found_emails.update(extract_emails_from_soup(sub_soup))
                 found_emails.update(extract_emails(sub_content))
                 
                 if first == "Unknown":
                     first, last = extract_name_from_soup(sub_soup)
                 
-                # Using random here now works because of the import at the top!
-                await asyncio.sleep(random.uniform(1.5, 3.0)) 
+                await asyncio.sleep(random.uniform(1.0, 2.0)) 
             except:
-                continue
+                tech_data["broken_links"] += 1 # Count timeout/crashes as broken links
 
         await page.close()
-        
-        # Format the emails as a single string for the spreadsheet
         email_str = ", ".join(list(found_emails)) if found_emails else "None Found"
-        return email_str, first, last
+        
+        # Return email, first name, last name, AND the tech audit dictionary
+        return email_str, first, last, tech_data
 
     except Exception:
         await page.close()
-        return "Unreachable", "N/A", "N/A"
+        return "Unreachable", "N/A", "N/A", tech_data
